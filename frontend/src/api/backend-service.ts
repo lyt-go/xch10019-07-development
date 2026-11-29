@@ -1,6 +1,13 @@
 import { request } from './client'
 import { moduleMeta } from '@/data/modules'
-import type { ActionResult, EntryRow, OverviewResult, PageResult } from '@/data/types'
+import type {
+  ActionResult,
+  BackfillResult,
+  EntryRow,
+  OverviewResult,
+  PageResult,
+  RecycleBatchResult,
+} from '@/data/types'
 
 export { moduleMeta }
 
@@ -66,5 +73,27 @@ export async function downloadEntries(
 export async function loadOverview(): Promise<OverviewResult> {
   const response = await request('/api/overview')
   if (!response.ok) throw new Error('运营概览读取失败')
+  return await response.json()
+}
+
+export async function submitRecycleBatch(
+  team: string,
+  deviceNos: string[],
+): Promise<RecycleBatchResult> {
+  const response = await request('/api/tracking_device/recycle_batches', {
+    method: 'POST',
+    body: JSON.stringify({ team, device_nos: deviceNos }),
+  })
+  return await response.json()
+}
+
+export async function submitBackfill(
+  deviceNo: string,
+  samples: Record<string, string>[],
+): Promise<BackfillResult> {
+  const response = await request('/api/location_record/backfill', {
+    method: 'POST',
+    body: JSON.stringify({ device_no: deviceNo, samples }),
+  })
   return await response.json()
 }

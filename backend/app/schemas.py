@@ -29,3 +29,18 @@ class EntryPayload(BaseModel):
 class ActionPayload(BaseModel):
     action: str
     remark: str | None = None
+
+
+class RecycleBatchPayload(BaseModel):
+    """批量回收请求：同一外勤队的一批设备编号。"""
+
+    team: str = ""
+    device_nos: list[str] = Field(default_factory=list)
+    remark: str | None = None
+
+
+class BackfillPayload(BaseModel):
+    """补传请求：一台设备的一批样点，样点字段沿用位置记录字段名。"""
+
+    device_no: str = ""
+    samples: list[dict[str, Any]] = Field(default_factory=list)

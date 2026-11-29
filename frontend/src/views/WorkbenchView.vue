@@ -6,6 +6,24 @@
         <p class="page-desc">{{ meta.desc }}</p>
       </div>
       <div class="page-actions">
+        <button
+          v-if="meta.key === 'tracking_device'"
+          class="btn"
+          data-testid="open-batch-recycle"
+          type="button"
+          @click="openBatchRecycle"
+        >
+          批量回收
+        </button>
+        <button
+          v-if="meta.key === 'location_record'"
+          class="btn"
+          data-testid="open-backfill"
+          type="button"
+          @click="openBackfill"
+        >
+          补传登记
+        </button>
         <button class="btn primary" data-testid="open-create" type="button" @click="openCreate">
           登记{{ meta.entity }}
         </button>
@@ -86,6 +104,103 @@
       </form>
     </div>
 
+    <div v-if="showBatch" class="modal-backdrop" data-testid="batch-modal">
+      <form class="modal" @submit.prevent="submitBatch">
+        <h3>批量回收（限同一外勤队）</h3>
+        <label class="create-field">
+          <span>所属外勤队</span>
+          <input v-model="batchTeam" data-testid="batch-team" required placeholder="如：外勤一队" />
+        </label>
+        <label class="create-field">
+          <span>设备编号（每行一个，他队设备将被拒绝）</span>
+          <textarea
+            v-model="batchDeviceText"
+            class="batch-textarea"
+            data-testid="batch-devices"
+            rows="4"
+            required
+            placeholder="D01&#10;D03&#10;D08"
+          ></textarea>
+        </label>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="showBatch = false">取消</button>
+          <button class="btn primary" data-testid="submit-batch" type="submit" :disabled="batchRunning">
+            {{ batchRunning ? '提交中…' : '提交批量回收' }}
+          </button>
+        </div>
+        <div v-if="batchReceipt" class="receipt" data-testid="batch-receipt">
+          <p><strong>批次 {{ batchReceipt.batch_id }} · {{ batchReceipt.状态 }}</strong></p>
+          <p>{{ batchReceipt.message }}</p>
+          <table class="data-table">
+            <thead>
+              <tr><th>设备编号</th><th>结果</th><th>说明</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="item in batchReceipt.items" :key="item.设备编号">
+                <td>{{ item.设备编号 }}</td>
+                <td>{{ item.结果 }}</td>
+                <td>{{ item.说明 }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-if="batchReceipt.待继续回收.length">
+            待继续回收：{{ batchReceipt.待继续回收.join('、') }}，核对设备编号后可重新提交批次。
+          </p>
+        </div>
+      </form>
+    </div>
+
+    <div v-if="showBackfill" class="modal-backdrop" data-testid="backfill-modal">
+      <form class="modal" @submit.prevent="submitBackfillForm">
+        <h3>补传登记</h3>
+        <label class="create-field">
+          <span>设备编号</span>
+          <input v-model="backfillDevice" data-testid="backfill-device" required placeholder="如：D03" />
+        </label>
+        <div v-for="(sample, index) in backfillSamples" :key="index" class="backfill-row">
+          <input
+            v-model="sample.记录时间"
+            :data-testid="`backfill-time-${index}`"
+            required
+            placeholder="记录时间，如 2026-11-20 08:00"
+          />
+          <input v-model="sample.经纬度" :data-testid="`backfill-coord-${index}`" required placeholder="经纬度" />
+          <input v-model="sample.海拔高度" :data-testid="`backfill-alt-${index}`" required placeholder="海拔高度" />
+          <button
+            v-if="backfillSamples.length > 1"
+            class="btn ghost"
+            type="button"
+            @click="backfillSamples.splice(index, 1)"
+          >
+            删除
+          </button>
+        </div>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="addBackfillRow">添加样点</button>
+          <button class="btn" type="button" @click="showBackfill = false">取消</button>
+          <button class="btn primary" data-testid="submit-backfill" type="submit" :disabled="backfillRunning">
+            {{ backfillRunning ? '提交中…' : '提交补传' }}
+          </button>
+        </div>
+        <div v-if="backfillResults.length" class="receipt" data-testid="backfill-results">
+          <p><strong>{{ backfillMessage }}</strong></p>
+          <table class="data-table">
+            <thead>
+              <tr><th>记录时间</th><th>判定</th><th>说明</th><th>归属</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="(item, index) in backfillResults" :key="index">
+                <td>{{ item.记录时间 }}</td>
+                <td>{{ item.判定 }}</td>
+                <td>{{ item.说明 }}</td>
+                <td>{{ item.归属.回收批次 || item.归属.回收方式 || '—' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </form>
+    </div>
+
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
@@ -102,8 +217,10 @@ import {
   listEntries,
   moduleMeta,
   runAction as applyAction,
+  submitBackfill,
+  submitRecycleBatch,
 } from '@/api/backend-service'
-import type { EntryRow } from '@/data/types'
+import type { BackfillVerdict, EntryRow, RecycleBatch } from '@/data/types'
 
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
@@ -173,6 +290,77 @@ async function runAction(action: string, row: EntryRow) {
     await reload()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
+  }
+}
+
+// 批量回收（追踪设备）：同一外勤队一批设备，回执展示逐台结算结果。
+const showBatch = ref(false)
+const batchRunning = ref(false)
+const batchTeam = ref('')
+const batchDeviceText = ref('')
+const batchReceipt = ref<RecycleBatch | null>(null)
+
+function openBatchRecycle() {
+  batchTeam.value = ''
+  batchDeviceText.value = ''
+  batchReceipt.value = null
+  errorMessage.value = ''
+  showBatch.value = true
+}
+
+async function submitBatch() {
+  batchRunning.value = true
+  errorMessage.value = ''
+  try {
+    const deviceNos = batchDeviceText.value
+      .split(/[\s,，、;；]+/)
+      .map((item) => item.trim())
+      .filter(Boolean)
+    const result = await submitRecycleBatch(batchTeam.value.trim(), deviceNos)
+    if (!result.ok) throw new Error(result.message)
+    batchReceipt.value = result.batch
+    await reload()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '批量回收失败'
+  } finally {
+    batchRunning.value = false
+  }
+}
+
+// 补传登记（位置记录）：以回收批次回执为依据判定样点可登记还是人工核对。
+const showBackfill = ref(false)
+const backfillRunning = ref(false)
+const backfillDevice = ref('')
+const backfillSamples = ref<Record<string, string>[]>([])
+const backfillResults = ref<BackfillVerdict[]>([])
+const backfillMessage = ref('')
+
+function openBackfill() {
+  backfillDevice.value = ''
+  backfillSamples.value = [{ 记录时间: '', 经纬度: '', 海拔高度: '' }]
+  backfillResults.value = []
+  backfillMessage.value = ''
+  errorMessage.value = ''
+  showBackfill.value = true
+}
+
+function addBackfillRow() {
+  backfillSamples.value.push({ 记录时间: '', 经纬度: '', 海拔高度: '' })
+}
+
+async function submitBackfillForm() {
+  backfillRunning.value = true
+  errorMessage.value = ''
+  try {
+    const result = await submitBackfill(backfillDevice.value.trim(), backfillSamples.value)
+    if (!result.ok) throw new Error(result.message)
+    backfillResults.value = result.results
+    backfillMessage.value = result.message
+    await reload()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '补传登记失败'
+  } finally {
+    backfillRunning.value = false
   }
 }
 

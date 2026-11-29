@@ -19,6 +19,10 @@ class Store:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS modules (name TEXT PRIMARY KEY, records TEXT NOT NULL)"
             )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS recycle_batches "
+                "(batch_id TEXT PRIMARY KEY, record TEXT NOT NULL)"
+            )
             db.executemany(
                 "INSERT OR IGNORE INTO modules VALUES (?,?)",
                 [
@@ -65,6 +69,65 @@ class Store:
 
     def find(self, module, entry_id):
         return next((row for row in self.rows(module) if row["id"] == entry_id), None)
+
+    def _conn(self):
+        """返回当前事务连接；不在事务中时打开短连接。"""
+        active = self.active.get()
+        if active:
+            return active[0], False
+        return self.connect(), True
+
+    def next_batch_id(self):
+        """生成回收批次号；必须在 edit 事务内调用，依赖 BEGIN IMMEDIATE 串行化。"""
+        active = self.active.get()
+        if not active:
+            raise RuntimeError("next_batch_id 必须在编辑事务内调用")
+        row = active[0].execute("SELECT COUNT(*) FROM recycle_batches").fetchone()
+        return f"RB-{row[0] + 1:04d}"
+
+    def write_batch(self, record):
+        """写入回收批次回执；在事务内调用时随同事务一起提交。"""
+        encoded = json.dumps(record, ensure_ascii=False)
+        db, owned = self._conn()
+        try:
+            if owned:
+                with db:
+                    db.execute(
+                        "INSERT INTO recycle_batches VALUES (?,?) "
+                        "ON CONFLICT(batch_id) DO UPDATE SET record=excluded.record",
+                        (record["batch_id"], encoded),
+                    )
+            else:
+                db.execute(
+                    "INSERT INTO recycle_batches VALUES (?,?) "
+                    "ON CONFLICT(batch_id) DO UPDATE SET record=excluded.record",
+                    (record["batch_id"], encoded),
+                )
+        finally:
+            if owned:
+                db.close()
+
+    def get_batch(self, batch_id):
+        db, owned = self._conn()
+        try:
+            row = db.execute(
+                "SELECT record FROM recycle_batches WHERE batch_id=?", (batch_id,)
+            ).fetchone()
+        finally:
+            if owned:
+                db.close()
+        return json.loads(row[0]) if row else None
+
+    def list_batches(self):
+        db, owned = self._conn()
+        try:
+            rows = db.execute(
+                "SELECT record FROM recycle_batches ORDER BY rowid DESC"
+            ).fetchall()
+        finally:
+            if owned:
+                db.close()
+        return [json.loads(row[0]) for row in rows]
 
     def overview(self):
         with closing(self.connect()) as db:
